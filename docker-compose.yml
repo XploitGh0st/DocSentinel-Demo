@@ -1,0 +1,144 @@
+# DocSentinel — Full system orchestration
+# Start all services: docker-compose up --build
+# Run demo: python scripts/seed_demo_data.py
+# Expected startup time: ~90 seconds
+
+version: "3.9"
+
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]
+      interval: 10s
+      retries: 5
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    depends_on:
+      zookeeper: { condition: service_healthy }
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    healthcheck:
+      test: ["CMD", "kafka-topics", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 15s
+      retries: 5
+
+  postgres:
+    image: postgres:16.3
+    environment:
+      POSTGRES_DB: docsentinel
+      POSTGRES_USER: docsentinel
+      POSTGRES_PASSWORD: docsentinel_secret
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docsentinel"]
+      interval: 5s
+      retries: 5
+
+  redis:
+    image: redis:7.2.4-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 5
+
+  ingestion:
+    build: ./services/ingestion
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/data
+    env_file: .env
+    depends_on:
+      kafka: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  preprocessor:
+    build: ./services/preprocessor
+    volumes:
+      - ./data:/data
+    env_file: .env
+    depends_on:
+      kafka: { condition: service_healthy }
+
+  detector-image:
+    build: ./services/detectors/image_forgery
+    volumes:
+      - ./data:/data
+    env_file: .env
+    depends_on:
+      kafka: { condition: service_healthy }
+
+  detector-nlp:
+    build: ./services/detectors/nlp_anomaly
+    volumes:
+      - ./data:/data
+    env_file: .env
+    depends_on:
+      kafka: { condition: service_healthy }
+
+  detector-crossdoc:
+    build: ./services/detectors/cross_doc
+    volumes:
+      - ./data:/data
+    env_file: .env
+    depends_on:
+      kafka: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  detector-metadata:
+    build: ./services/detectors/metadata_scan
+    volumes:
+      - ./data:/data
+    env_file: .env
+    depends_on:
+      kafka: { condition: service_healthy }
+
+  risk-scorer:
+    build: ./services/risk_scorer
+    env_file: .env
+    depends_on:
+      kafka: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  blockchain:
+    build: ./services/blockchain
+    env_file: .env
+    depends_on:
+      kafka: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+
+  websocket-server:
+    build: ./services/websocket_server
+    ports:
+      - "8001:8001"
+    env_file: .env
+    depends_on:
+      kafka: { condition: service_healthy }
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - ingestion
+      - websocket-server
+
+volumes:
+  postgres_data:

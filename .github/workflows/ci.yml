@@ -1,0 +1,58 @@
+name: DocSentinel CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  ela-demo-check:
+    name: ELA Forgery Detection Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install ELA dependencies
+        run: pip install Pillow opencv-python-headless numpy
+
+      - name: Generate test fixture
+        run: python scripts/generate_forged_sample.py
+
+      - name: Run ELA demo on forged fixture
+        run: |
+          python ela_demo.py data/fixtures/forged/land_record_tampered.jpg
+
+      - name: Verify ELA detects tampering
+        run: |
+          python -c "
+          import subprocess, sys
+          result = subprocess.run(
+            ['python', 'ela_demo.py',
+             'data/fixtures/forged/land_record_tampered.jpg'],
+            capture_output=True, text=True
+          )
+          if 'TAMPERED' not in result.stdout:
+            print('FAIL: ELA did not detect tampering')
+            sys.exit(1)
+          print('PASS: ELA correctly identified tampered document')
+          "
+
+  schema-validation:
+    name: Schema Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - run: pip install pydantic==2.7.1
+
+      - name: Validate all schemas import correctly
+        run: python -c "from shared.schemas import *; print('All schemas valid')"
